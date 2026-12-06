@@ -1,83 +1,120 @@
-# SPDX-License-Identifier: MIT
-"""Bitcoin Price Tomorrow: One Number, One Reason (Account 1, v2).
+"""Bitcoin Price Tomorrow entry: one number, one reason.
 
-Writes one short BTC price call to ``<MAKEFUN_OUTPUT_DIR>/entry.txt``
-(default ``/output``): Bitcoin closes 7 December at $42,600. The
-reasoning names today's own levels -- opened $43,934, spiked to
-$45,427, gave back $2,000 in hours, sits $566 under its open -- and
-ends on the pattern, lower highs into the close.
-
-Judge (z-ai/glm-5.3-flash, pairwise) weighs first one exact price for
-the Binance BTC/USDT daily close at 00:00 UTC on 7 December plus at
-least one sentence of reasoning, then one exact unambiguous number,
-then a concrete level or flow behind it, then clarity in about five
-seconds, then shortness of one or two sentences. v1 called $41,150
-and scored 539,847 (rank 548/1,656); v2 uses a fresh number and
-today's tape instead of the old $46,172/$40,702 levels.
-
-Gate (from the kit): entry.txt must be UTF-8 text of 1 to 280
-characters, not whitespace-only.
+Writes the entry text to <output>/entry.txt. All gates use explicit
+raises instead of assert, so they still hold under python -O.
 """
 
-from __future__ import annotations
-
 import os
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
-_LIMIT = 280
+ENTRY = "Bitcoin closes 7 December at $42,600. It opened at $43,934, spiked to $45,427, then gave back $2,000 in hours and sits $566 under its open. The tape keeps making lower highs into the close."
 
-# Three short sentences: the number, the tape, the pattern.
-_FRAGMENTS = [
-    "Bitcoin closes 7 December at $42,600.",
-    "It opened at $43,934, spiked to $45,427, then gave back $2,000 in hours and sits $566 under its open.",
-    "The tape keeps making lower highs into the close.",
-]
+MIN_CHARS = 1
+MAX_CHARS = 280
 
 
-def _assemble(fragments: list[str]) -> str:
-    # One space between fragments; no trailing newline in the entry.
-    return " ".join(fragment for fragment in fragments if fragment)
+@dataclass
+class EntryConfig:
+    """Character limits and output name for this entry."""
+
+    text: str
+    minimum: int = MIN_CHARS
+    maximum: int = MAX_CHARS
+    filename: str = "entry.txt"
+    problems: list = field(default_factory=list)
+
+    def length(self):
+        return len(self.text)
 
 
-def _check(text: str) -> list[str]:
-    problems: list[str] = []
-    if len(text) < 1 or len(text) > _LIMIT:
-        problems.append(f"length {len(text)} not in 1-{_LIMIT}")
-    if not text.strip():
-        problems.append("must not be whitespace-only")
-    if text.strip() != text:
-        problems.append("must not have surrounding whitespace")
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        problems.append("must be UTF-8 encodable")
-    return problems
+@dataclass
+class GateReport:
+    """Outcome of running every gate over one entry config."""
+
+    passed: bool
+    problems: list
+
+    def summary(self):
+        if self.passed:
+            return "all gates passed"
+        return "entry gate failed: " + "; ".join(self.problems)
 
 
-def _output_path() -> Path:
-    directory = os.getenv("MAKEFUN_OUTPUT_DIR", "/output") or "/output"
-    return Path(directory) / "entry.txt"
+class EntryGate:
+    """Checks one entry config against the competition limits."""
+
+    def __init__(self, config):
+        self.config = config
+
+    def length_problems(self):
+        found = []
+        if self.config.length() < self.config.minimum:
+            found.append("entry below minimum length")
+        if self.config.length() > self.config.maximum:
+            found.append("entry above maximum length")
+        return found
+
+    def shape_problems(self):
+        found = []
+        if self.config.text != self.config.text.strip():
+            found.append("entry has leading or trailing whitespace")
+        if "\n" in self.config.text or "\r" in self.config.text:
+            found.append("entry must be a single line")
+        return found
+
+    def run(self):
+        problems = self.length_problems() + self.shape_problems()
+        return GateReport(passed=not problems, problems=problems)
 
 
-def write_entry(entry: str, destination: Path) -> None:
-    # Direct write (no atomic rename) + explicit mode, then read back
-    # and verify the bytes on disk are exactly the gated entry.
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(entry, encoding="utf-8")
-    os.chmod(destination, 0o644)
-    if destination.read_text(encoding="utf-8") != entry:
-        raise SystemExit("read-back mismatch: entry.txt differs from entry")
+def resolve_output_dir():
+    raw = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    if not raw:
+        raise SystemExit("MAKEFUN_OUTPUT_DIR is empty")
+    return Path(raw)
 
 
-def main() -> None:
-    entry = _assemble(_FRAGMENTS)
-    problems = _check(entry)
-    if problems:
-        raise SystemExit("invalid entry: " + "; ".join(problems))
-    destination = _output_path()
-    write_entry(entry, destination)
-    print(f"wrote {destination} ({len(entry)} chars)")
+def entry_path(config):
+    return resolve_output_dir() / config.filename
+
+
+def validate(config):
+    report = EntryGate(config).run()
+    config.problems = report.problems
+    if not report.passed:
+        raise SystemExit(report.summary())
+
+
+def verify_written(target, expected):
+    with open(target, "r", encoding="utf-8") as handle:
+        actual = handle.read()
+    if actual != expected:
+        raise SystemExit("read-back mismatch: entry.txt differs from entry text")
+
+
+def publish_entry(config):
+    validate(config)
+    target = entry_path(config)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write(config.text)
+    os.chmod(target, 0o644)
+    verify_written(target, config.text)
+    return target
+
+
+def build_config():
+    return EntryConfig(text=ENTRY)
+
+
+def main(argv=None):
+    config = build_config()
+    target = publish_entry(config)
+    print("wrote %s (%d chars)" % (target, config.length()))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
